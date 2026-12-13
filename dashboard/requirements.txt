@@ -1,0 +1,12 @@
+streamlit>=1.50
+pandas
+numpy
+plotly
+scikit-learn==1.9.1   # harus sama dengan versi saat model_decision_tree.pkl disimpan
+joblib
+openpyxl
+nltk
+# Hanya dipasang untuk model yang dipakai:
+tensorflow        # model LSTM
+torch             # model IndoBERT
+transformers      # model IndoBERT
