@@ -2,12 +2,12 @@ streamlit>=1.50
 pandas
 numpy
 plotly
-scikit-learn==1.9.1   # harus sama dengan versi saat model_decision_tree.pkl disimpan
+scikit-learn==1.6.1
 joblib
 openpyxl
 nltk
-# Hanya dipasang untuk model yang dipakai:
-tensorflow        # model LSTM/RNN
-torch==2.5.1         # model IndoBERT
-transformers<4.49.0     # model IndoBERT
-peft<0.15.0             # adapter LoRA IndoBERT
+tensorflow
+torch==2.5.1
+transformers==4.48.3
+peft==0.14.0
+safetensors
