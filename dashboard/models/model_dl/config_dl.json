@@ -1,0 +1,13 @@
+{
+  "max_len": {
+    "Baseline": 28,
+    "EDA": 29
+  },
+  "classes": [
+    "negatif",
+    "netral",
+    "others",
+    "positif"
+  ],
+  "max_vocab": 20000
+}

@@ -1,3 +1,5 @@
+import os
+os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 """Preprocessing, pemuatan model, dan prediksi.
 
 Preprocessing di sini harus sama persis dengan yang dipakai saat training
@@ -83,64 +85,111 @@ def prep_light(text):
 
 
 # ---------------------------------------------------------------- registry model
-ML_PKL = MODEL_DIR / "model_decision_tree.pkl"
+# Model dicari otomatis di folder models/ (termasuk semua subfolder), berdasarkan nama file
+# hasil ekspor notebook, misalnya "EDA_-_LSTM-128.keras" atau "Baseline_-_BoW.pkl".
 ML_KUNCI = [
     "EDA - N-gram (1,2)", "Baseline - N-gram (1,2)", "Baseline - BoW",
     "EDA - BoW", "EDA - TF-IDF", "Baseline - TF-IDF",
 ]
+DL_KUNCI = [
+    "EDA - LSTM-128", "Baseline - LSTM-64", "EDA - LSTM-64", "Baseline - LSTM-128",
+    "Baseline - RNN-128", "EDA - RNN-128", "EDA - RNN-64", "Baseline - RNN-64",
+]
+
+
+def _san(nama):
+    """Nama eksperimen -> nama file, mengikuti cara notebook menyimpan."""
+    return re.sub(r"[^\w\-]+", "_", nama)
+
+
+def _cari(nama):
+    """Cari file atau folder bernama `nama` di dalam models/ (rekursif)."""
+    if not MODEL_DIR.exists():
+        return None
+    hasil = sorted(MODEL_DIR.rglob(nama))
+    return hasil[0] if hasil else None
+
 
 SPEC = {
-    "IndoBERT (LR 3e-5, Baseline)": {
-        "kind": "bert", "path": MODEL_DIR / "indobert", "prep": prep_light,
-        "ket": "Fine-tuning indobert-base-p1, 3 epoch",
-    },
-    "LSTM-128 (EDA)": {
-        "kind": "keras", "path": MODEL_DIR / "lstm128_eda.keras", "prep": prep_full,
-        "meta": MODEL_DIR / "lstm128_eda_meta.json",
-        "ket": "Embedding 128, LSTM 128 unit, data latih + augmentasi EDA",
+    "IndoBERT (LoRA)": {
+        "kind": "bert", "prep": prep_light,
+        "ket": "IndoBERT (indobert-base-p1) dengan adapter LoRA hasil fine-tuning",
     },
 }
+for _k in DL_KUNCI:
+    _sk, _m = _k.split(" - ")
+    SPEC[f"{_m} · {_sk}"] = {
+        "kind": "keras", "key": _k, "skenario": _sk, "prep": prep_full,
+        "ket": f"{_m}, skenario {_sk}",
+    }
 for _k in ML_KUNCI:
     SPEC[f"Decision Tree · {_k.replace(' - ', ' · ')}"] = {
-        "kind": "sklearn", "path": ML_PKL, "key": _k, "prep": prep_full,
+        "kind": "sklearn", "key": _k, "prep": prep_full,
         "ket": f"Decision Tree dengan fitur {_k.split(' - ')[1]}, skenario {_k.split(' - ')[0]}",
     }
+
+
+def _ada(s):
+    if s["kind"] == "sklearn":
+        return _cari(_san(s["key"]) + ".pkl") is not None or _cari("model_decision_tree.pkl") is not None
+    if s["kind"] == "keras":
+        return all(_cari(f) is not None for f in (
+            _san(s["key"]) + ".keras", f"tokenizer_{s['skenario']}.pkl", "label_encoder.pkl"))
+    return _cari("adapter_config.json") is not None and _cari("label_encoder_bert.pkl") is not None
+
+
+def tersedia():
+    return [n for n, s in SPEC.items() if _ada(s)]
+
 
 _ML_CACHE = {}
 
 
-def tersedia():
-    return [n for n, s in SPEC.items() if s["path"].exists()]
-
-
 def load(name):
+    import joblib
     s = SPEC[name]
+
     if s["kind"] == "sklearn":
-        import joblib
-        if "d" not in _ML_CACHE:
-            _ML_CACHE["d"] = joblib.load(s["path"])
-        m = _ML_CACHE["d"][s["key"]]
+        f = _cari(_san(s["key"]) + ".pkl")
+        if f is not None:
+            m = joblib.load(f)
+            if isinstance(m, dict):
+                m = m.get(s["key"], next(iter(m.values())))
+        else:  # cadangan: satu file berisi dict semua model
+            if "d" not in _ML_CACHE:
+                _ML_CACHE["d"] = joblib.load(_cari("model_decision_tree.pkl"))
+            m = _ML_CACHE["d"][s["key"]]
         return {"model": m, "classes": list(m.classes_)}
 
     if s["kind"] == "keras":
         from tensorflow import keras
-        from tensorflow.keras.preprocessing.text import tokenizer_from_json
-        meta = json.loads(s["meta"].read_text(encoding="utf-8"))
-        return {
-            "model": keras.models.load_model(s["path"]),
-            "tok": tokenizer_from_json(meta["tokenizer"]),
-            "max_len": meta["max_len"],
-            "classes": meta["classes"],
-        }
+        model = keras.models.load_model(_cari(_san(s["key"]) + ".keras"))
+        tok = joblib.load(_cari(f"tokenizer_{s['skenario']}.pkl"))
+        classes = [str(c) for c in joblib.load(_cari("label_encoder.pkl")).classes_]
+        max_len = model.input_shape[1]
+        if not max_len:
+            cfg = _cari("config_dl.json")
+            max_len = json.loads(cfg.read_text(encoding="utf-8")).get("max_len") if cfg else None
+        if not max_len:
+            raise RuntimeError("Panjang urutan (max_len) model tidak ditemukan.")
+        return {"model": model, "tok": tok, "max_len": int(max_len), "classes": classes}
 
+    # IndoBERT + adapter LoRA: base model diunduh dari Hugging Face saat pertama dipakai
     import torch
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(s["path"])
-    model = AutoModelForSequenceClassification.from_pretrained(s["path"]).eval()
+    from peft import AutoPeftModelForSequenceClassification
+    from transformers import AutoTokenizer
+    adir = _cari("adapter_config.json").parent
+    classes = [str(c) for c in joblib.load(_cari("label_encoder_bert.pkl")).classes_]
+    model = AutoPeftModelForSequenceClassification.from_pretrained(adir, num_labels=len(classes))
+    try:
+        model = model.merge_and_unload()   # lebih cepat saat prediksi
+    except Exception:
+        pass
+    model.eval()
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
-    classes = [model.config.id2label[i] for i in range(model.config.num_labels)]
-    return {"model": model, "tok": tok, "classes": classes, "device": device}
+    return {"model": model, "tok": AutoTokenizer.from_pretrained(adir),
+            "classes": classes, "device": device}
 
 
 def _urut(probs, classes):
@@ -158,7 +207,10 @@ def predict_proba(name, bundle, teks, progress=None):
         probs = bundle["model"].predict_proba(bersih)
 
     elif s["kind"] == "keras":
-        from tensorflow.keras.preprocessing.sequence import pad_sequences
+        try:
+            from keras.utils import pad_sequences
+        except Exception:
+            from tensorflow.keras.preprocessing.sequence import pad_sequences
         seq = bundle["tok"].texts_to_sequences(bersih)
         seq = [x if x else [1] for x in seq]  # teks kosong -> token OOV
         x = pad_sequences(seq, maxlen=bundle["max_len"], padding="post", truncating="post")

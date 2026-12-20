@@ -7,6 +7,7 @@ joblib
 openpyxl
 nltk
 # Hanya dipasang untuk model yang dipakai:
-tensorflow        # model LSTM
-torch             # model IndoBERT
-transformers      # model IndoBERT
+tensorflow        # model LSTM/RNN
+torch==2.5.1         # model IndoBERT
+transformers<4.49.0     # model IndoBERT
+peft<0.15.0             # adapter LoRA IndoBERT
